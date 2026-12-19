@@ -1,0 +1,54 @@
+# Once a month, check the App Store's and Google Play's build requirements against what this app builds with
+# (scripts/check-store-requirements.mjs). When something needs doing, open (or update) an issue, which GitHub emails
+# to the repository's watchers; when everything is met again, close it.
+name: Store requirements
+
+on:
+  schedule:
+    - cron: '23 7 3 * *' # 07:23 UTC on the 3rd of each month
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check requirements
+        id: check
+        run: |
+          set +e
+          node scripts/check-store-requirements.mjs report.md
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.check.outputs.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="Store requirements: an update is needed"
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$STATUS" = "0" ]; then
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "All store requirements are met now ($(date -u +%F)). [Check]($RUN_URL)"
+            fi
+            exit 0
+          fi
+          if [ "$STATUS" = "1" ]; then
+            intro="A store requirement is higher than what this app builds with, or soon will be. Releases will be refused from the date shown, so upgrade before then: see the ⚠️ lines."
+          else
+            intro="The monthly check couldn't read or understand a store's requirements page (the ❓ lines). Look at the page by hand, and fix scripts/check-store-requirements.mjs if the wording changed."
+          fi
+          { echo "$intro"; echo; cat report.md; echo; echo "Checked $(date -u +%F). [Run]($RUN_URL). This issue closes itself once everything is met."; } > body.md
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi
